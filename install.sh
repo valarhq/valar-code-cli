@@ -42,7 +42,8 @@ VERSION="${VALAR_VERSION:-}"
 if [ "$(id -u)" = 0 ]; then
   PREFIX="${VALAR_PREFIX:-/usr/local/bin}"
 else
-  PREFIX="${VALAR_PREFIX:-$HOME/.local/bin}"
+  # Without HOME (a bare `env -i`) there is no default, so VALAR_PREFIX or --prefix names one.
+  PREFIX="${VALAR_PREFIX:-${HOME:+$HOME/.local/bin}}"
 fi
 TOKEN="${GITHUB_TOKEN:-}"
 HOSTED="${VALAR_DOWNLOAD_URL:-https://app.valarhq.ai/cli/latest}"
@@ -58,6 +59,10 @@ while [ $# -gt 0 ]; do
     *) echo "install.sh: unknown argument: $1" >&2; usage 1 ;;
   esac
 done
+if [ -z "$PREFIX" ]; then
+  echo "install.sh: HOME is not set, so there is no default folder to install into. Set HOME, or VALAR_PREFIX to the folder." >&2
+  exit 1
+fi
 
 # ---- detect OS + arch ----
 os="$(uname -s)"
@@ -185,11 +190,17 @@ fi
 
 # ---- PATH ----
 # As root no profile is changed: root's is no user's, and /usr/local/bin is on every user's PATH.
-if [ "$(id -u)" != 0 ]; then
+# Without SHELL (a Docker RUN, cron, CI) there is no login shell to go by, and without HOME no
+# profile at all, so the line that puts valar on PATH is printed below as well.
+path_hint=""
+if [ "$(id -u)" != 0 ] && [ -z "${HOME:-}" ]; then
+  path_hint=1
+elif [ "$(id -u)" != 0 ]; then
+[ -n "${SHELL:-}" ] || path_hint=1
 # Pick the rc file AND the line syntax for the user's login shell. fish uses a
 # different config location and its own PATH syntax (fish_add_path); the POSIX
 # `export PATH=...` line is silently ignored by fish.
-case "$SHELL" in
+case "${SHELL:-}" in
   */fish)
     rc="$HOME/.config/fish/config.fish"
     line="fish_add_path $PREFIX" ;;
@@ -225,6 +236,15 @@ if [ -n "$found" ] && [ "$found" != "$bin" ]; then
   echo "    warning: another 'valar' is earlier on your PATH and will shadow this install:"
   echo "               $found"
   echo "             remove it, or ensure $PREFIX comes first on PATH."
+fi
+if [ -n "$path_hint" ]; then
+  case ":${PATH:-}:" in
+    *":$PREFIX:"*) ;;
+    *)
+      echo "    $PREFIX is not on PATH. To run valar by name, add it:"
+      echo "      export PATH=\"$PREFIX:\$PATH\""
+      echo "    In a Dockerfile: ENV PATH=\"$PREFIX:\$PATH\"" ;;
+  esac
 fi
 # ---- set up ----
 # A release without `valar setup` ends here, as before. The check sits in an `if`, where set -e lets

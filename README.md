@@ -55,7 +55,9 @@ sh install.sh
    any existing copy in that prefix; re-run any time to upgrade. It warns if a
    different `valar` earlier on your `PATH` would shadow the new one.
 7. Adds the install dir to `PATH` via your shell rc (`~/.zshrc` / `~/.bashrc` /
-   `~/.bash_profile` / `~/.config/fish/config.fish` for fish), idempotently. As root it changes no rc.
+   `~/.bash_profile` / `~/.config/fish/config.fish` for fish, `~/.profile` for any other shell), idempotently.
+   As root it changes no rc. With no `SHELL` set (a Docker build, CI) or no `HOME`, it also prints the line
+   that puts the install dir on `PATH`.
 
 Dependencies: `curl`, `sha256sum`, `uname`. `cosign` is optional.
 
