@@ -8,11 +8,13 @@
 # Pin a version:
 #   VALAR_VERSION=valar-cli-v1.2.3 sh -c "$(curl -fsSL https://app.valarhq.ai/cli/install.sh)"
 #
-# Where it downloads from: the latest release is served at https://app.valarhq.ai/cli/latest,
-# which has no per-IP rate limit, so a whole office behind one public IP can install at once.
-# Any failure there (unreachable, or a file that does not verify) falls back to the GitHub
-# release. A pinned older version comes from GitHub. VALAR_DOWNLOAD_URL=github skips
-# app.valarhq.ai; another URL serves the same files from there instead.
+# Where it downloads from: the latest release is served at https://api.valarhq.ai/cli/latest and
+# https://app.valarhq.ai/cli/latest, tried in that order, with no per-IP rate limit, so a whole
+# office behind one public IP can install at once. The API host comes first because a network
+# that lets only Valar's API through still reaches it. Any failure on both (unreachable, or a file
+# that does not verify) falls back to the GitHub release. A pinned older version comes from
+# GitHub. VALAR_DOWNLOAD_URL=github skips both. Another value names the addresses to use instead,
+# separated by spaces and tried in order.
 #
 # Audit-first (recommended for production):
 #   curl -fsSL -o install.sh https://raw.githubusercontent.com/valarhq/valar-code-cli/<commit-sha>/install.sh
@@ -46,8 +48,7 @@ else
   PREFIX="${VALAR_PREFIX:-${HOME:+$HOME/.local/bin}}"
 fi
 TOKEN="${GITHUB_TOKEN:-}"
-HOSTED="${VALAR_DOWNLOAD_URL:-https://app.valarhq.ai/cli/latest}"
-HOSTED="${HOSTED%/}"
+HOSTED_LIST="${VALAR_DOWNLOAD_URL:-https://api.valarhq.ai/cli/latest https://app.valarhq.ai/cli/latest}"
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
@@ -148,20 +149,30 @@ fetch() {
 }
 
 # ---- resolve version + download ----
-# app.valarhq.ai first: its release.json names the latest release. Used when no version is pinned,
-# or when the pinned one is the latest. Anything else, or any failure, is the GitHub release.
+# Valar's hosted copies first, in order: each release.json names the latest release. Used when no
+# version is pinned, or when the pinned one is the latest. Anything else, or a failure on every
+# hosted copy, is the GitHub release.
 fetched=""
-if [ "$HOSTED" != "github" ]; then
-  hosted_version="$(curl_hosted "$HOSTED/release.json" 2>/dev/null \
-    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1 || true)"
-  if [ -n "$hosted_version" ] && { [ -z "$VERSION" ] || [ "$VERSION" = "$hosted_version" ]; }; then
-    VERSION="$hosted_version"
-    echo "Downloading valar for ${os}-${arch}…"
-    if fetch "$HOSTED" "$VERSION" curl_hosted; then
-      fetched=1
-    else
-      echo "==> falling back to the GitHub release"
+tried=""
+pinned="$VERSION"
+if [ "$HOSTED_LIST" != "github" ]; then
+  for HOSTED in $HOSTED_LIST; do
+    HOSTED="${HOSTED%/}"
+    hosted_version="$(curl_hosted "$HOSTED/release.json" 2>/dev/null \
+      | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1 || true)"
+    if [ -n "$hosted_version" ] && { [ -z "$pinned" ] || [ "$pinned" = "$hosted_version" ]; }; then
+      VERSION="$hosted_version"
+      tried=1
+      echo "Downloading valar for ${os}-${arch}…"
+      if fetch "$HOSTED" "$VERSION" curl_hosted; then
+        fetched=1
+        break
+      fi
     fi
+  done
+  if [ -z "$fetched" ]; then
+    VERSION="$pinned"
+    [ -z "$tried" ] || echo "==> falling back to the GitHub release"
   fi
 fi
 if [ -z "$fetched" ]; then

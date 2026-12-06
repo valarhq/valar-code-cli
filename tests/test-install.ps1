@@ -1,4 +1,4 @@
-# install.ps1 against a local stand-in for https://app.valarhq.ai/cli/latest (tests/serve.py on
+# install.ps1 against a local stand-in for Valar's hosted copies of the latest release (tests/serve.py on
 # $Port, fixtures from tests/prepare.sh in $Fix), run the way customers run it (irm | iex) in the
 # PowerShell running this script: served from there when it verifies, and the GitHub release on
 # every failure. Each case installs into a throwaway folder.
@@ -47,6 +47,9 @@ Run-Case 'pinned to the latest: hosted copy'    $tag hosted @{ VALAR_DOWNLOAD_UR
 Run-Case 'a binary that does not verify: GitHub' $tag github @{ VALAR_DOWNLOAD_URL = "$url/bad/latest" }
 Run-Case 'a missing binary: GitHub'             $tag github @{ VALAR_DOWNLOAD_URL = "$url/nobin/latest" }
 Run-Case 'host unreachable: GitHub'             $tag github @{ VALAR_DOWNLOAD_URL = 'http://127.0.0.1:1/latest' }
+Run-Case 'first host unreachable: the second'   $tag hosted @{ VALAR_DOWNLOAD_URL = "http://127.0.0.1:1/latest $url/good/latest" }
+Run-Case 'first host does not verify: the second' $tag hosted @{ VALAR_DOWNLOAD_URL = "$url/bad/latest $url/good/latest" }
+Run-Case 'both hosts fail: GitHub'              $tag github @{ VALAR_DOWNLOAD_URL = "http://127.0.0.1:1/latest $url/nobin/latest" }
 Run-Case 'VALAR_DOWNLOAD_URL=github'            $tag github @{ VALAR_DOWNLOAD_URL = 'github' }
 $older = (gh release list --repo valarhq/valar-code-cli --limit 2 --json tagName --jq '.[1].tagName')
 Run-Case 'pinned to an older release: GitHub'   $older github @{ VALAR_DOWNLOAD_URL = "$url/good/latest"; VALAR_VERSION = $older }

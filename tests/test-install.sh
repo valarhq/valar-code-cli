@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh against a local stand-in for https://app.valarhq.ai/cli/latest (tests/serve.py on
+# install.sh against a local stand-in for Valar's hosted copies of the latest release (tests/serve.py on
 # $PORT, fixtures from tests/prepare.sh in $FIX): served from there when it verifies, and the GitHub
 # release on every failure. Each case installs into a throwaway HOME.
 set -uo pipefail
@@ -35,6 +35,9 @@ run "pinned to the latest: hosted copy"        "$TAG" hosted VALAR_DOWNLOAD_URL=
 run "a binary that does not verify: GitHub"     "$TAG" github VALAR_DOWNLOAD_URL="$URL/bad/latest"
 run "a missing binary: GitHub"                  "$TAG" github VALAR_DOWNLOAD_URL="$URL/nobin/latest"
 run "host unreachable: GitHub"                  "$TAG" github VALAR_DOWNLOAD_URL="http://127.0.0.1:1/latest"
+run "first host unreachable: the second"        "$TAG" hosted VALAR_DOWNLOAD_URL="http://127.0.0.1:1/latest $URL/good/latest"
+run "first host does not verify: the second"    "$TAG" hosted VALAR_DOWNLOAD_URL="$URL/bad/latest $URL/good/latest"
+run "both hosts fail: GitHub"                   "$TAG" github VALAR_DOWNLOAD_URL="http://127.0.0.1:1/latest $URL/nobin/latest"
 run "VALAR_DOWNLOAD_URL=github"                 "$TAG" github VALAR_DOWNLOAD_URL=github
 older="$(gh release list --repo valarhq/valar-code-cli --limit 2 --json tagName --jq '.[1].tagName')"
 run "pinned to an older release: GitHub"        "$older" github VALAR_DOWNLOAD_URL="$URL/good/latest" VALAR_VERSION="$older"

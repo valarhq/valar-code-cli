@@ -9,17 +9,19 @@
 #   VALAR_PREFIX        install directory (default: %USERPROFILE%\.local\bin; as SYSTEM,
 #                       C:\Program Files\Valar on the machine PATH)
 #   GITHUB_TOKEN        optional; lifts the GitHub API rate limit
-#   VALAR_DOWNLOAD_URL  where the latest release is served (default: https://app.valarhq.ai/cli/latest);
-#                       'github' skips it
+#   VALAR_DOWNLOAD_URL  where the latest release is served (default: https://api.valarhq.ai/cli/latest,
+#                       then https://app.valarhq.ai/cli/latest). Several addresses, separated by
+#                       spaces, are tried in order. 'github' skips them
 #   VALAR_NO_SETUP      1 installs only
 #
 # In a console it then runs `valar setup --no-upgrade`, keeping the release it just installed,
 # leaving its exit code in $LASTEXITCODE and stopping with an error when it is not 0.
 #
-# The latest release is served at https://app.valarhq.ai/cli/latest, which has no per-IP rate
-# limit, so a whole office behind one public IP can install at once. Any failure there
-# (unreachable, or a file that does not verify) falls back to the GitHub release. A pinned older
-# version comes from GitHub.
+# The latest release is served at https://api.valarhq.ai/cli/latest and
+# https://app.valarhq.ai/cli/latest, tried in that order, with no per-IP rate limit, so a whole
+# office behind one public IP can install at once. The API host comes first because a network that
+# lets only Valar's API through still reaches it. Any failure on both (unreachable, or a file that
+# does not verify) falls back to the GitHub release. A pinned older version comes from GitHub.
 
 # The whole body runs in its own scope: `irm | iex` evaluates in the CALLER's session, and the
 # preference variables, the helper function and the token-bearing headers must not outlive
@@ -60,7 +62,7 @@
     default  { throw "install.ps1: unsupported architecture '$archRaw'" }
   }
 
-  $hosted = if ($env:VALAR_DOWNLOAD_URL) { $env:VALAR_DOWNLOAD_URL.TrimEnd('/') } else { 'https://app.valarhq.ai/cli/latest' }
+  $hostedList = if ($env:VALAR_DOWNLOAD_URL) { @($env:VALAR_DOWNLOAD_URL -split '\s+' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('/') }) } else { @('https://api.valarhq.ai/cli/latest', 'https://app.valarhq.ai/cli/latest') }
   $version = $env:VALAR_VERSION
   $asset = "valar-windows-$arch.exe"
 
@@ -117,22 +119,32 @@
     }
 
     # ---- resolve the release + download ----
-    # app.valarhq.ai first: its release.json names the latest release. Used when no version is
-    # pinned, or when the pinned one is the latest. Anything else, or any failure, is the GitHub
-    # release (one API call there when the version is still unknown; none when pinned, as install.sh).
+    # Valar's hosted copies first, in order: each release.json names the latest release. Used when
+    # no version is pinned, or when the pinned one is the latest. Anything else, or a failure on
+    # every hosted copy, is the GitHub release (one API call there when the version is still
+    # unknown; none when pinned, as install.sh).
     $bin_tmp = $null
-    if ($hosted -ne 'github') {
-      $hostedVersion = $null
-      try { $hostedVersion = (Invoke-RestMethod "$hosted/release.json" -UseBasicParsing).tag_name } catch { }
-      if ($hostedVersion -and ((-not $version) -or $version -eq $hostedVersion)) {
-        $version = $hostedVersion
-        Write-Host "Downloading valar for windows-$($arch)$ellipsis"
-        try {
-          $bin_tmp = Get-Verified $hosted $version
-        } catch {
-          Write-Host "    $($_.Exception.Message)"
-          Write-Host "==> falling back to the GitHub release"
+    $pinned = $version
+    $tried = $false
+    if ($hostedList -notcontains 'github') {
+      foreach ($hosted in $hostedList) {
+        $hostedVersion = $null
+        try { $hostedVersion = (Invoke-RestMethod "$hosted/release.json" -UseBasicParsing).tag_name } catch { }
+        if ($hostedVersion -and ((-not $pinned) -or $pinned -eq $hostedVersion)) {
+          $version = $hostedVersion
+          $tried = $true
+          Write-Host "Downloading valar for windows-$($arch)$ellipsis"
+          try {
+            $bin_tmp = Get-Verified $hosted $version
+            break
+          } catch {
+            Write-Host "    $($_.Exception.Message)"
+          }
         }
+      }
+      if (-not $bin_tmp) {
+        $version = $pinned
+        if ($tried) { Write-Host "==> falling back to the GitHub release" }
       }
     }
     if (-not $bin_tmp) {
