@@ -1,8 +1,9 @@
 name: installers
 
 # install.sh (Linux, macOS) and install.ps1 (Windows PowerShell 5.1 and PowerShell 7) against a
-# local stand-in for https://app.valarhq.ai/cli/latest: served from there when it verifies, and the
-# GitHub release when it is unreachable, missing a file, or serves one that does not verify.
+# local stand-in for Valar's hosted copies of the latest release: served from the first that
+# verifies, and the GitHub release when every copy is unreachable, missing a file, or serves one
+# that does not verify.
 
 on:
   pull_request:
