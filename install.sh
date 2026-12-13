@@ -128,7 +128,9 @@ TARGET="valar-$os-$arch"
 
 # ---- temp workspace ----
 tmp="$(mktemp -d 2>/dev/null || mktemp -d -t valar)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+# A staging file left by a failed root install goes too.
+stage=""
+trap 'rm -rf "$tmp"; [ -z "$stage" ] || rm -f "$stage"' EXIT INT TERM
 
 curl_auth() {
   if [ -n "$TOKEN" ]; then
@@ -251,18 +253,31 @@ if [ -n "$machine" ]; then
       echo "==> $MACHINE_DIR was not a folder only root can change; moved it aside to $aside"
     fi
   fi
-  [ -d "$MACHINE_DIR" ] || mkdir -m 0755 "$MACHINE_DIR"
-  [ -d "$PREFIX" ] || mkdir -m 0755 "$PREFIX"
+  # Another install running at the same time may make a folder first: only root can, here.
+  [ -d "$MACHINE_DIR" ] || mkdir -m 0755 "$MACHINE_DIR" 2>/dev/null || [ -d "$MACHINE_DIR" ]
+  [ -d "$PREFIX" ] || mkdir -m 0755 "$PREFIX" 2>/dev/null || [ -d "$PREFIX" ]
   # Whatever the umask, every account can reach and run valar.
   chown 0 "$MACHINE_DIR" "$PREFIX"
   chmod 0755 "$MACHINE_DIR" "$PREFIX"
-  # By rename: macOS kills a binary overwritten in place, and a running copy keeps its file.
-  install -m 0755 "$tmp/$TARGET" "$PREFIX/.valar.new"
-  mv -f "$PREFIX/.valar.new" "$bin"
+  # A folder there would take the new binary inside it, and valar would not run.
+  if [ -d "$bin" ]; then
+    echo "install.sh: $bin is a folder, not the valar binary. Remove it and run the installer again." >&2
+    exit 1
+  fi
+  # By rename: macOS kills a binary overwritten in place, and a running copy keeps its file. The
+  # staging file's name is this run's own, so two installs at once never publish each other's.
+  stage="$(mktemp "$PREFIX/.valar.new.XXXXXX")"
+  cp "$tmp/$TARGET" "$stage"
+  chmod 0755 "$stage"
+  mv -f "$stage" "$bin"
   # Every account's PATH finds /usr/local/bin first. ln -sfn replaces the name, an earlier root
-  # install's own file included, and follows nothing there.
+  # install's own file included, and follows nothing there. Two installs at once can race on the
+  # name: the one that loses finds the link the other made.
   mkdir -p "$(dirname "$MACHINE_LINK")"
-  ln -sfn "$bin" "$MACHINE_LINK"
+  if ! ln -sfn "$bin" "$MACHINE_LINK" 2>/dev/null && ! [ "$MACHINE_LINK" -ef "$bin" ]; then
+    echo "install.sh: could not link $MACHINE_LINK to $bin." >&2
+    exit 1
+  fi
 else
   mkdir -p "$PREFIX"
   if [ -w "$PREFIX" ]; then
