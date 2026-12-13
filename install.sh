@@ -109,6 +109,15 @@ if [ -n "$machine" ]; then
   _parent="$(dirname "$MACHINE_DIR")"
   check_chain "$_parent"
   check_chain "$(cd -P "$_parent" && pwd -P)"
+  # Our two folders, when there, must be real folders root's alone: the install below sets their
+  # owner and mode, which a link would pass on to its target. With /usr/local root's alone, only
+  # root can have made anything else there, so it is left for an administrator to remove.
+  for _d in "$MACHINE_DIR" "$MACHINE_DIR/bin"; do
+    if { [ -e "$_d" ] || [ -L "$_d" ]; } && ! { [ -d "$_d" ] && [ ! -L "$_d" ] && root_only "$_d"; }; then
+      echo "install.sh: $_d is not a folder only root can change. Remove it and run the installer again." >&2
+      exit 1
+    fi
+  done
 fi
 
 # ---- detect OS + arch ----
@@ -240,19 +249,6 @@ fi
 # ---- install (always overwrites $PREFIX/valar with the resolved version) ----
 bin="$PREFIX/valar"
 if [ -n "$machine" ]; then
-  # Our two folders, real and root's alone. Anything else there (a link, a file, a folder another
-  # account owns or can write) is renamed aside by its own name, which follows nothing, and the
-  # folders are made fresh. mkdir -p would accept a link to a folder, and chown or chmod would act
-  # on the link's target.
-  real_root_dir() { [ -d "$1" ] && [ ! -L "$1" ] && root_only "$1"; }
-  if [ -e "$MACHINE_DIR" ] || [ -L "$MACHINE_DIR" ]; then
-    if ! real_root_dir "$MACHINE_DIR" \
-       || { { [ -e "$MACHINE_DIR/bin" ] || [ -L "$MACHINE_DIR/bin" ]; } && ! real_root_dir "$MACHINE_DIR/bin"; }; then
-      aside="$MACHINE_DIR.moved.$(date +%Y%m%d%H%M%S).$$"
-      mv "$MACHINE_DIR" "$aside"
-      echo "==> $MACHINE_DIR was not a folder only root can change; moved it aside to $aside"
-    fi
-  fi
   # Another install running at the same time may make a folder first: only root can, here.
   [ -d "$MACHINE_DIR" ] || mkdir -m 0755 "$MACHINE_DIR" 2>/dev/null || [ -d "$MACHINE_DIR" ]
   [ -d "$PREFIX" ] || mkdir -m 0755 "$PREFIX" 2>/dev/null || [ -d "$PREFIX" ]

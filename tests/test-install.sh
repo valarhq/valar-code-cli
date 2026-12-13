@@ -15,7 +15,7 @@ owner_mode() { stat -c '%u %a' "$1" 2>/dev/null || stat -f '%u %Lp' "$1"; }
 # and only on a machine with no valar there of its own: they never delete an install they did not make.
 root_cases=""
 if [ -n "${CI:-}" ] && sudo -n true 2>/dev/null; then
-  if [ -e /usr/local/valar ] || [ -L /usr/local/bin/valar ] || [ -e /usr/local/bin/valar ] || ls -d /usr/local/valar.moved.* >/dev/null 2>&1; then
+  if [ -e /usr/local/valar ] || [ -L /usr/local/bin/valar ] || [ -e /usr/local/bin/valar ]; then
     echo "skip  root cases: this machine already has valar under /usr/local"
   else
     root_cases=1
@@ -180,7 +180,7 @@ fi
 # puts both back. Each case starts with no /usr/local/valar and no /usr/local/bin/valar.
 if [ -n "$root_cases" ]; then
   usrlocal_root
-  clean() { sudo rm -rf /usr/local/valar /usr/local/valar.moved.* /usr/local/bin/valar /usr/local/valar-victim; }
+  clean() { sudo rm -rf /usr/local/valar /usr/local/bin/valar /usr/local/valar-victim; }
   machine_install() { # machine_install <env...>: the installer as root, VALAR_NO_SETUP=1; sets out and code
     out="$(sudo env -i PATH="$PATH" VALAR_DOWNLOAD_URL="$STUB" VALAR_NO_SETUP=1 "$@" sh "$FIX/install.sh" 2>&1 </dev/null)"
     code=$?
@@ -213,16 +213,19 @@ if [ -n "$root_cases" ]; then
   sudo ln -s /usr/local/valar-victim /usr/local/valar/bin
   machine_install
   ok=0
-  if machine_ok && [ "$(owner_mode /usr/local/valar-victim)" = "0 700" ] && [ -z "$(sudo ls -A /usr/local/valar-victim)" ] \
-     && ls -d /usr/local/valar.moved.* >/dev/null 2>&1; then ok=1; fi
-  report "bin a link to a root-only folder: moved aside, that folder unchanged" "$ok"
+  case "$out" in *"/usr/local/valar/bin is not a folder only root can change"*) ok=1 ;; esac
+  case "$out" in *"Downloading valar"*) ok=0 ;; esac
+  if [ "$code" = 0 ] || [ "$(owner_mode /usr/local/valar-victim)" != "0 700" ] || [ -n "$(sudo ls -A /usr/local/valar-victim)" ] \
+     || [ -e /usr/local/bin/valar ]; then ok=0; fi
+  report "bin a link to a root-only folder: refused before any download, that folder unchanged" "$ok"
 
   clean
   sudo mkdir -m 0755 /usr/local/valar && sudo chown "$(id -u)" /usr/local/valar
   machine_install
   ok=0
-  if machine_ok && ls -d /usr/local/valar.moved.* >/dev/null 2>&1; then ok=1; fi
-  report "/usr/local/valar another account's: moved aside, made fresh" "$ok"
+  case "$out" in *"/usr/local/valar is not a folder only root can change"*) ok=1 ;; esac
+  if [ "$code" = 0 ] || [ -e /usr/local/valar/bin ] || [ -e /usr/local/bin/valar ]; then ok=0; fi
+  report "/usr/local/valar another account's: refused, nothing written" "$ok"
 
   clean
   sudo chown "$(id -u)" /usr/local
