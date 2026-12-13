@@ -22,7 +22,7 @@
 #
 # Install system-wide (the default as root, as from an MDM policy, which also leaves every shell
 # profile alone):
-#   sudo sh install.sh            (installs to /usr/local/bin)
+#   sudo sh install.sh            (installs to /usr/local/valar/bin, linked from /usr/local/bin)
 #
 # Set up: at a terminal it then runs `valar setup --no-upgrade`, keeping the release it just
 # installed. VALAR_NO_SETUP=1 installs only.
@@ -39,10 +39,17 @@ set -eu
 
 REPO="valarhq/valar-code-cli"
 VERSION="${VALAR_VERSION:-}"
-# As root (an MDM policy), the default is the machine-wide /usr/local/bin, on every user's PATH,
-# where `valar setup` run as root accepts it; root's own home is no one's to run valar from.
+# As root (an MDM policy), the default is the machine layout: valar in /usr/local/valar/bin, a
+# folder only root can change, as the macOS package installs it, and a link at /usr/local/bin/valar
+# for every account's PATH. Root runs valar from there, so no other account may change the file or
+# a folder above it, which `valar setup` run as root checks. Root's own home is no one's to run
+# valar from.
+MACHINE_DIR=/usr/local/valar
+MACHINE_LINK=/usr/local/bin/valar
+machine=""
 if [ "$(id -u)" = 0 ]; then
-  PREFIX="${VALAR_PREFIX:-/usr/local/bin}"
+  if [ -z "${VALAR_PREFIX:-}" ]; then machine=1; fi
+  PREFIX="${VALAR_PREFIX:-$MACHINE_DIR/bin}"
 else
   # Without HOME (a bare `env -i`) there is no default, so VALAR_PREFIX or --prefix names one.
   PREFIX="${VALAR_PREFIX:-${HOME:+$HOME/.local/bin}}"
@@ -55,7 +62,7 @@ usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 # ---- arg parsing (only --prefix / --help / --version) ----
 while [ $# -gt 0 ]; do
   case "$1" in
-    --prefix) PREFIX="$2"; shift 2 ;;
+    --prefix) PREFIX="$2"; machine=""; shift 2 ;;
     --help|-h) usage 0 ;;
     *) echo "install.sh: unknown argument: $1" >&2; usage 1 ;;
   esac
@@ -82,7 +89,9 @@ TARGET="valar-$os-$arch"
 
 # ---- temp workspace ----
 tmp="$(mktemp -d 2>/dev/null || mktemp -d -t valar)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+# A staging file left by a failed root install goes too.
+stage=""
+trap 'rm -rf "$tmp"; [ -z "$stage" ] || rm -f "$stage"' EXIT INT TERM
 
 curl_auth() {
   if [ -n "$TOKEN" ]; then
@@ -190,17 +199,44 @@ if [ -z "$fetched" ]; then
 fi
 
 # ---- install (always overwrites $PREFIX/valar with the resolved version) ----
-mkdir -p "$PREFIX"
 bin="$PREFIX/valar"
-if [ -w "$PREFIX" ]; then
-  install -m 0755 "$tmp/$TARGET" "$bin"
+if [ -n "$machine" ]; then
+  mkdir -p "$PREFIX"
+  # Whatever the umask, every account can reach and run valar.
+  chown 0 "$MACHINE_DIR" "$PREFIX"
+  chmod 0755 "$MACHINE_DIR" "$PREFIX"
+  # A folder there would take the new binary inside it, and valar would not run.
+  if [ -d "$bin" ]; then
+    echo "install.sh: $bin is a folder, not the valar binary. Remove it and run the installer again." >&2
+    exit 1
+  fi
+  # By rename: macOS kills a binary overwritten in place, and a running copy keeps its file. The
+  # staging file's name is this run's own, so two installs at once never publish each other's.
+  stage="$(mktemp "$PREFIX/.valar.new.XXXXXX")"
+  cp "$tmp/$TARGET" "$stage"
+  chmod 0755 "$stage"
+  mv -f "$stage" "$bin"
+  # Every account's PATH finds /usr/local/bin first. ln -sfn replaces the name, an earlier root
+  # install's own file included, and follows nothing there. Two installs at once can race on the
+  # name: the one that loses finds the link the other made.
+  mkdir -p "$(dirname "$MACHINE_LINK")"
+  if ! ln -sfn "$bin" "$MACHINE_LINK" 2>/dev/null && ! [ "$MACHINE_LINK" -ef "$bin" ]; then
+    echo "install.sh: could not link $MACHINE_LINK to $bin." >&2
+    exit 1
+  fi
 else
-  echo "==> $PREFIX is not writable; re-running install step with sudo"
-  sudo install -m 0755 "$tmp/$TARGET" "$bin"
+  mkdir -p "$PREFIX"
+  if [ -w "$PREFIX" ]; then
+    install -m 0755 "$tmp/$TARGET" "$bin"
+  else
+    echo "==> $PREFIX is not writable; re-running install step with sudo"
+    sudo install -m 0755 "$tmp/$TARGET" "$bin"
+  fi
 fi
 
 # ---- PATH ----
-# As root no profile is changed: root's is no user's, and /usr/local/bin is on every user's PATH.
+# As root no profile is changed: root's is no user's, and /usr/local/bin, which holds the link, is
+# on every user's PATH.
 # Without SHELL (a Docker RUN, cron, CI) there is no login shell to go by, and without HOME no
 # profile at all, so the line that puts valar on PATH is printed below as well.
 path_hint=""
@@ -242,8 +278,9 @@ fi
 
 # Warn if a DIFFERENT valar earlier on PATH will shadow the one we just installed
 # (the usual reason an install "doesn't take" — a stale copy in /usr/local/bin etc.).
+# The machine layout's link names the same file.
 found="$(command -v valar 2>/dev/null || true)"
-if [ -n "$found" ] && [ "$found" != "$bin" ]; then
+if [ -n "$found" ] && [ "$found" != "$bin" ] && ! [ "$found" -ef "$bin" ]; then
   echo "    warning: another 'valar' is earlier on your PATH and will shadow this install:"
   echo "               $found"
   echo "             remove it, or ensure $PREFIX comes first on PATH."
