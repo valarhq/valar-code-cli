@@ -8,8 +8,6 @@ TAG="$(cat "$FIX/TAG")"
 URL="http://127.0.0.1:$PORT"
 fail=0
 
-# The root cases (CI only) need /usr/local root's alone, as on a machine an MDM manages; a runner's
-# may be its own account's. usrlocal_root makes it so, and usrlocal_restore puts it back.
 owner_mode() { stat -c '%u %a' "$1" 2>/dev/null || stat -f '%u %Lp' "$1"; }
 # The root cases write and delete under /usr/local, so they run only in CI with passwordless sudo,
 # and only on a machine with no valar there of its own: they never delete an install they did not make.
@@ -21,8 +19,6 @@ if [ -n "${CI:-}" ] && sudo -n true 2>/dev/null; then
     root_cases=1
   fi
 fi
-usrlocal_root() { usrlocal_was="$(owner_mode /usr/local)"; sudo chown 0 /usr/local && sudo chmod go-w /usr/local; }
-usrlocal_restore() { sudo chown "${usrlocal_was% *}" /usr/local && sudo chmod "${usrlocal_was#* }" /usr/local; }
 
 run() { # run <name> <expect version> <expect source: hosted|github> <env...>
   local name="$1" want="$2" src="$3"; shift 3
@@ -61,7 +57,6 @@ run "pinned to an older release: GitHub"        "$older" github VALAR_DOWNLOAD_U
 # As root (an MDM policy) the default is /usr/local/valar/bin, linked from /usr/local/bin, and no
 # shell profile is touched. CI only: it writes /usr/local.
 if [ -n "$root_cases" ]; then
-  usrlocal_root
   h="$(mktemp -d)"
   out="$(sudo env HOME="$h" SHELL=/bin/zsh VALAR_DOWNLOAD_URL="$URL/good/latest" sh "$FIX/install.sh" 2>&1 </dev/null)"
   got="$(/usr/local/bin/valar --version 2>/dev/null | awk '{print $NF}')"
@@ -71,7 +66,6 @@ if [ -n "$root_cases" ]; then
     echo "FAIL  as root: got '$got' through /usr/local/bin, home holds '$(sudo ls -A "$h")'"; echo "$out" | sed 's/^/      /'; fail=1
   fi
   sudo rm -rf "$h" /usr/local/bin/valar /usr/local/valar
-  usrlocal_restore
 fi
 
 # The hand-over to `valar setup`, against the stub. "tty" runs the installer as `curl … | sh` runs
@@ -163,7 +157,6 @@ path_case "sh, no SHELL: installs"                                     sh   yes 
 # As root with nothing in the environment but PATH: the machine layout, no profile, no PATH line. CI
 # only: it writes /usr/local.
 if [ -n "$root_cases" ]; then
-  usrlocal_root
   out="$(sudo env -i PATH="$PATH" VALAR_DOWNLOAD_URL="$STUB" sh "$FIX/install.sh" 2>&1 </dev/null)"
   code=$?
   got="$(/usr/local/bin/valar --version 2>/dev/null)"
@@ -173,14 +166,12 @@ if [ -n "$root_cases" ]; then
     echo "FAIL  as root with no SHELL or HOME: exit $code, got '$got'"; echo "$out" | sed 's/^/      /'; fail=1
   fi
   sudo rm -rf /usr/local/bin/valar /usr/local/valar
-  usrlocal_restore
 fi
 
-# The machine layout as root, against the stub. CI only: it changes /usr/local and its owner, and
-# puts both back. Each case starts with no /usr/local/valar and no /usr/local/bin/valar.
+# The machine layout as root, against the stub. CI only: it writes under /usr/local. Each case
+# starts with no /usr/local/valar and no /usr/local/bin/valar.
 if [ -n "$root_cases" ]; then
-  usrlocal_root
-  clean() { sudo rm -rf /usr/local/valar /usr/local/bin/valar /usr/local/valar-victim; }
+  clean() { sudo rm -rf /usr/local/valar /usr/local/bin/valar; }
   machine_install() { # machine_install <env...>: the installer as root, VALAR_NO_SETUP=1; sets out and code
     out="$(sudo env -i PATH="$PATH" VALAR_DOWNLOAD_URL="$STUB" VALAR_NO_SETUP=1 "$@" sh "$FIX/install.sh" 2>&1 </dev/null)"
     code=$?
@@ -208,34 +199,6 @@ if [ -n "$root_cases" ]; then
   ok=0; machine_ok && ok=1
   report "an earlier root install's /usr/local/bin/valar becomes the link" "$ok"
 
-  clean
-  sudo mkdir -m 0755 /usr/local/valar /usr/local/valar-victim && sudo chmod 0700 /usr/local/valar-victim
-  sudo ln -s /usr/local/valar-victim /usr/local/valar/bin
-  machine_install
-  ok=0
-  case "$out" in *"/usr/local/valar/bin is not a folder only root can change"*) ok=1 ;; esac
-  case "$out" in *"Downloading valar"*) ok=0 ;; esac
-  if [ "$code" = 0 ] || [ "$(owner_mode /usr/local/valar-victim)" != "0 700" ] || [ -n "$(sudo ls -A /usr/local/valar-victim)" ] \
-     || [ -e /usr/local/bin/valar ]; then ok=0; fi
-  report "bin a link to a root-only folder: refused before any download, that folder unchanged" "$ok"
-
-  clean
-  sudo mkdir -m 0755 /usr/local/valar && sudo chown "$(id -u)" /usr/local/valar
-  machine_install
-  ok=0
-  case "$out" in *"/usr/local/valar is not a folder only root can change"*) ok=1 ;; esac
-  if [ "$code" = 0 ] || [ -e /usr/local/valar/bin ] || [ -e /usr/local/bin/valar ]; then ok=0; fi
-  report "/usr/local/valar another account's: refused, nothing written" "$ok"
-
-  clean
-  sudo chown "$(id -u)" /usr/local
-  machine_install
-  ok=0
-  case "$out" in *"/usr/local is not owned by root, or another account can change it"*) ok=1 ;; esac
-  case "$out" in *"Downloading valar"*) ok=0 ;; esac
-  if [ "$code" = 0 ] || [ -e /usr/local/valar ] || [ -e /usr/local/bin/valar ]; then ok=0; fi
-  sudo chown 0 /usr/local
-  report "/usr/local the person's: refused before any download, nothing written" "$ok"
 
   clean
   p="$(mktemp -d)"
@@ -264,19 +227,7 @@ if [ -n "$root_cases" ]; then
   if [ "$first" = 0 ] && machine_ok && [ -z "$(ls -A /usr/local/valar/bin | grep -v '^valar$')" ]; then ok=1; fi
   report "two installs at once: both succeed, no staging file left" "$ok"
 
-  # An ostree system links /usr/local to /var/usrlocal. Linux only: macOS keeps /usr read-only.
-  if [ "$(uname -s)" = Linux ] && [ ! -e /var/usrlocal ]; then
-    clean
-    sudo mv /usr/local /var/usrlocal && sudo ln -s /var/usrlocal /usr/local
-    machine_install
-    ok=0; machine_ok && [ -d /var/usrlocal/valar/bin ] && ok=1
-    sudo rm -rf /var/usrlocal/valar /var/usrlocal/bin/valar
-    sudo rm /usr/local && sudo mv /var/usrlocal /usr/local
-    report "/usr/local a link to a root-only /var/usrlocal: installs" "$ok"
-  fi
-
   clean
-  usrlocal_restore
 fi
 
 exit "$fail"

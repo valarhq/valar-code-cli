@@ -72,54 +72,6 @@ if [ -z "$PREFIX" ]; then
   exit 1
 fi
 
-# ---- the machine layout's folders (as root, no prefix) ----
-# owner_mode <path>: the owner's uid and the permission bits, in octal, of the path itself, a link
-# not followed. GNU stat first; BSD stat (macOS) takes -f.
-owner_mode() { stat -c '%u %a' "$1" 2>/dev/null || stat -f '%u %Lp' "$1"; }
-# root_only <path>: owned by root, and writable by root alone.
-root_only() {
-  # shellcheck disable=SC2046
-  set -- "$1" $(owner_mode "$1")
-  [ "${2:-}" = 0 ] && [ $(( 0${3:-2} & 022 )) -eq 0 ]
-}
-# refuse_unless_root_only <path>: exits, naming the folder, unless only root can change it.
-refuse_unless_root_only() {
-  root_only "$1" && return 0
-  # shellcheck disable=SC2046
-  set -- "$1" $(owner_mode "$1")
-  echo "install.sh: $1 is not owned by root, or another account can change it (owner uid ${2:-?}, mode ${3:-?})." >&2
-  echo "    valar installed as root lives under $MACHINE_DIR, and root runs it from there, so only root may change $1." >&2
-  exit 1
-}
-# check_chain <path>: path and every folder above it. A link on the way is not judged by its own
-# owner: the folder holding it decides who can replace it, and that folder is checked next.
-check_chain() {
-  _p="$1"
-  while :; do
-    [ -L "$_p" ] || refuse_unless_root_only "$_p"
-    [ "$_p" = / ] && break
-    _p="$(dirname "$_p")"
-  done
-}
-if [ -n "$machine" ]; then
-  # Checked before anything is downloaded or written: with /usr/local root's alone, no other
-  # account can create, replace or link anything below it, so what follows acts only on what root
-  # made. Both chains: /usr/local as written, whose folders hold any link on the way (ostree
-  # systems link /usr/local to /var/usrlocal), and the folder it resolves to.
-  _parent="$(dirname "$MACHINE_DIR")"
-  check_chain "$_parent"
-  check_chain "$(cd -P "$_parent" && pwd -P)"
-  # Our two folders, when there, must be real folders root's alone: the install below sets their
-  # owner and mode, which a link would pass on to its target. With /usr/local root's alone, only
-  # root can have made anything else there, so it is left for an administrator to remove.
-  for _d in "$MACHINE_DIR" "$MACHINE_DIR/bin"; do
-    if { [ -e "$_d" ] || [ -L "$_d" ]; } && ! { [ -d "$_d" ] && [ ! -L "$_d" ] && root_only "$_d"; }; then
-      echo "install.sh: $_d is not a folder only root can change. Remove it and run the installer again." >&2
-      exit 1
-    fi
-  done
-fi
-
 # ---- detect OS + arch ----
 os="$(uname -s)"
 case "$os" in
@@ -249,9 +201,7 @@ fi
 # ---- install (always overwrites $PREFIX/valar with the resolved version) ----
 bin="$PREFIX/valar"
 if [ -n "$machine" ]; then
-  # Another install running at the same time may make a folder first: only root can, here.
-  [ -d "$MACHINE_DIR" ] || mkdir -m 0755 "$MACHINE_DIR" 2>/dev/null || [ -d "$MACHINE_DIR" ]
-  [ -d "$PREFIX" ] || mkdir -m 0755 "$PREFIX" 2>/dev/null || [ -d "$PREFIX" ]
+  mkdir -p "$PREFIX"
   # Whatever the umask, every account can reach and run valar.
   chown 0 "$MACHINE_DIR" "$PREFIX"
   chmod 0755 "$MACHINE_DIR" "$PREFIX"
