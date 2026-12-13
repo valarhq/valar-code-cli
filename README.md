@@ -22,8 +22,10 @@ irm https://raw.githubusercontent.com/valarhq/valar-code-cli/main/install.ps1 | 
 
 At a terminal, the installer then runs `valar setup`, which signs you in and turns on your tools. Set `VALAR_NO_SETUP=1` to install only.
 
-Install system-wide, as from an MDM policy: run as root, the installer puts `valar` in `/usr/local/bin`
-and changes no shell profile. On Windows, run as SYSTEM, it puts `valar.exe` in
+Install system-wide, as from an MDM policy: run as root, the installer puts `valar` in
+`/usr/local/valar/bin`, a folder only root can change, links `/usr/local/bin/valar` to it, and changes
+no shell profile. It stops without writing anything if another account can change `/usr/local` or a
+folder above it. Run `valar setup` as root by its full path, `/usr/local/valar/bin/valar`. On Windows, run as SYSTEM, it puts `valar.exe` in
 `C:\Program Files\Valar` and adds that folder to the machine PATH; a `valar.exe` an earlier rollout
 put on the machine PATH under Program Files is upgraded where it is instead. Then run `valar setup` as root or
 SYSTEM with `VALAR_USER` naming the person to set up (on a Mac, the person at the screen when none is named).
@@ -51,7 +53,8 @@ sh install.sh
 5. If [`cosign`](https://github.com/sigstore/cosign) is installed, verifies the
    Sigstore signature on `checksums.txt` against the build workflow identity
    (provenance; see [SECURITY.md](SECURITY.md)). Skipped if `cosign` is absent.
-6. Installs to `~/.local/bin/valar` (`/usr/local/bin/valar` as root; override with `--prefix`), **always overwriting**
+6. Installs to `~/.local/bin/valar` (`/usr/local/valar/bin/valar` as root, linked from
+   `/usr/local/bin/valar`; override with `--prefix`), **always overwriting**
    any existing copy in that prefix; re-run any time to upgrade. It warns if a
    different `valar` earlier on your `PATH` would shadow the new one.
 7. Adds the install dir to `PATH` via your shell rc (`~/.zshrc` / `~/.bashrc` /

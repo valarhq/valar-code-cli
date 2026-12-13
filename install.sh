@@ -22,7 +22,7 @@
 #
 # Install system-wide (the default as root, as from an MDM policy, which also leaves every shell
 # profile alone):
-#   sudo sh install.sh            (installs to /usr/local/bin)
+#   sudo sh install.sh            (installs to /usr/local/valar/bin, linked from /usr/local/bin)
 #
 # Set up: at a terminal it then runs `valar setup --no-upgrade`, keeping the release it just
 # installed. VALAR_NO_SETUP=1 installs only.
@@ -39,10 +39,17 @@ set -eu
 
 REPO="valarhq/valar-code-cli"
 VERSION="${VALAR_VERSION:-}"
-# As root (an MDM policy), the default is the machine-wide /usr/local/bin, on every user's PATH,
-# where `valar setup` run as root accepts it; root's own home is no one's to run valar from.
+# As root (an MDM policy), the default is the machine layout: valar in /usr/local/valar/bin, a
+# folder only root can change, as the macOS package installs it, and a link at /usr/local/bin/valar
+# for every account's PATH. Root runs valar from there, so no other account may change the file or
+# a folder above it, which `valar setup` run as root checks. Root's own home is no one's to run
+# valar from.
+MACHINE_DIR=/usr/local/valar
+MACHINE_LINK=/usr/local/bin/valar
+machine=""
 if [ "$(id -u)" = 0 ]; then
-  PREFIX="${VALAR_PREFIX:-/usr/local/bin}"
+  if [ -z "${VALAR_PREFIX:-}" ]; then machine=1; fi
+  PREFIX="${VALAR_PREFIX:-$MACHINE_DIR/bin}"
 else
   # Without HOME (a bare `env -i`) there is no default, so VALAR_PREFIX or --prefix names one.
   PREFIX="${VALAR_PREFIX:-${HOME:+$HOME/.local/bin}}"
@@ -55,7 +62,7 @@ usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 # ---- arg parsing (only --prefix / --help / --version) ----
 while [ $# -gt 0 ]; do
   case "$1" in
-    --prefix) PREFIX="$2"; shift 2 ;;
+    --prefix) PREFIX="$2"; machine=""; shift 2 ;;
     --help|-h) usage 0 ;;
     *) echo "install.sh: unknown argument: $1" >&2; usage 1 ;;
   esac
@@ -63,6 +70,45 @@ done
 if [ -z "$PREFIX" ]; then
   echo "install.sh: HOME is not set, so there is no default folder to install into. Set HOME, or VALAR_PREFIX to the folder." >&2
   exit 1
+fi
+
+# ---- the machine layout's folders (as root, no prefix) ----
+# owner_mode <path>: the owner's uid and the permission bits, in octal, of the path itself, a link
+# not followed. GNU stat first; BSD stat (macOS) takes -f.
+owner_mode() { stat -c '%u %a' "$1" 2>/dev/null || stat -f '%u %Lp' "$1"; }
+# root_only <path>: owned by root, and writable by root alone.
+root_only() {
+  # shellcheck disable=SC2046
+  set -- "$1" $(owner_mode "$1")
+  [ "${2:-}" = 0 ] && [ $(( 0${3:-2} & 022 )) -eq 0 ]
+}
+# refuse_unless_root_only <path>: exits, naming the folder, unless only root can change it.
+refuse_unless_root_only() {
+  root_only "$1" && return 0
+  # shellcheck disable=SC2046
+  set -- "$1" $(owner_mode "$1")
+  echo "install.sh: $1 is not owned by root, or another account can change it (owner uid ${2:-?}, mode ${3:-?})." >&2
+  echo "    valar installed as root lives under $MACHINE_DIR, and root runs it from there, so only root may change $1." >&2
+  exit 1
+}
+# check_chain <path>: path and every folder above it. A link on the way is not judged by its own
+# owner: the folder holding it decides who can replace it, and that folder is checked next.
+check_chain() {
+  _p="$1"
+  while :; do
+    [ -L "$_p" ] || refuse_unless_root_only "$_p"
+    [ "$_p" = / ] && break
+    _p="$(dirname "$_p")"
+  done
+}
+if [ -n "$machine" ]; then
+  # Checked before anything is downloaded or written: with /usr/local root's alone, no other
+  # account can create, replace or link anything below it, so what follows acts only on what root
+  # made. Both chains: /usr/local as written, whose folders hold any link on the way (ostree
+  # systems link /usr/local to /var/usrlocal), and the folder it resolves to.
+  _parent="$(dirname "$MACHINE_DIR")"
+  check_chain "$_parent"
+  check_chain "$(cd -P "$_parent" && pwd -P)"
 fi
 
 # ---- detect OS + arch ----
@@ -190,17 +236,46 @@ if [ -z "$fetched" ]; then
 fi
 
 # ---- install (always overwrites $PREFIX/valar with the resolved version) ----
-mkdir -p "$PREFIX"
 bin="$PREFIX/valar"
-if [ -w "$PREFIX" ]; then
-  install -m 0755 "$tmp/$TARGET" "$bin"
+if [ -n "$machine" ]; then
+  # Our two folders, real and root's alone. Anything else there (a link, a file, a folder another
+  # account owns or can write) is renamed aside by its own name, which follows nothing, and the
+  # folders are made fresh. mkdir -p would accept a link to a folder, and chown or chmod would act
+  # on the link's target.
+  real_root_dir() { [ -d "$1" ] && [ ! -L "$1" ] && root_only "$1"; }
+  if [ -e "$MACHINE_DIR" ] || [ -L "$MACHINE_DIR" ]; then
+    if ! real_root_dir "$MACHINE_DIR" \
+       || { { [ -e "$MACHINE_DIR/bin" ] || [ -L "$MACHINE_DIR/bin" ]; } && ! real_root_dir "$MACHINE_DIR/bin"; }; then
+      aside="$MACHINE_DIR.moved.$(date +%Y%m%d%H%M%S).$$"
+      mv "$MACHINE_DIR" "$aside"
+      echo "==> $MACHINE_DIR was not a folder only root can change; moved it aside to $aside"
+    fi
+  fi
+  [ -d "$MACHINE_DIR" ] || mkdir -m 0755 "$MACHINE_DIR"
+  [ -d "$PREFIX" ] || mkdir -m 0755 "$PREFIX"
+  # Whatever the umask, every account can reach and run valar.
+  chown 0 "$MACHINE_DIR" "$PREFIX"
+  chmod 0755 "$MACHINE_DIR" "$PREFIX"
+  # By rename: macOS kills a binary overwritten in place, and a running copy keeps its file.
+  install -m 0755 "$tmp/$TARGET" "$PREFIX/.valar.new"
+  mv -f "$PREFIX/.valar.new" "$bin"
+  # Every account's PATH finds /usr/local/bin first. ln -sfn replaces the name, an earlier root
+  # install's own file included, and follows nothing there.
+  mkdir -p "$(dirname "$MACHINE_LINK")"
+  ln -sfn "$bin" "$MACHINE_LINK"
 else
-  echo "==> $PREFIX is not writable; re-running install step with sudo"
-  sudo install -m 0755 "$tmp/$TARGET" "$bin"
+  mkdir -p "$PREFIX"
+  if [ -w "$PREFIX" ]; then
+    install -m 0755 "$tmp/$TARGET" "$bin"
+  else
+    echo "==> $PREFIX is not writable; re-running install step with sudo"
+    sudo install -m 0755 "$tmp/$TARGET" "$bin"
+  fi
 fi
 
 # ---- PATH ----
-# As root no profile is changed: root's is no user's, and /usr/local/bin is on every user's PATH.
+# As root no profile is changed: root's is no user's, and /usr/local/bin, which holds the link, is
+# on every user's PATH.
 # Without SHELL (a Docker RUN, cron, CI) there is no login shell to go by, and without HOME no
 # profile at all, so the line that puts valar on PATH is printed below as well.
 path_hint=""
@@ -242,8 +317,9 @@ fi
 
 # Warn if a DIFFERENT valar earlier on PATH will shadow the one we just installed
 # (the usual reason an install "doesn't take" — a stale copy in /usr/local/bin etc.).
+# The machine layout's link names the same file.
 found="$(command -v valar 2>/dev/null || true)"
-if [ -n "$found" ] && [ "$found" != "$bin" ]; then
+if [ -n "$found" ] && [ "$found" != "$bin" ] && ! [ "$found" -ef "$bin" ]; then
   echo "    warning: another 'valar' is earlier on your PATH and will shadow this install:"
   echo "               $found"
   echo "             remove it, or ensure $PREFIX comes first on PATH."
